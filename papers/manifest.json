@@ -1,0 +1,38 @@
+{
+  "scope": "Publication index from archived release register, not a byte-verified Zenodo manifest. Archived filenames refer to internal release copies; public filenames and licenses require direct Zenodo verification.",
+  "papers": [
+    {
+      "paper": "I",
+      "record": 25027738,
+      "archived_filename": "GIDEON_MCC_Final_Preprint_2026-12-09.pdf",
+      "archive_version": "Final preprint",
+      "record_url": "https://zenodo.org/records/25027738",
+      "public_bytes_verified": false
+    },
+    {
+      "paper": "II",
+      "record": 25037309,
+      "archived_filename": "GIDEON_Paper_II_Preprint_v1.0.2_PINNED.pdf",
+      "archive_version": "1.0.2 pinned",
+      "record_url": "https://zenodo.org/records/25037309",
+      "public_bytes_verified": false
+    },
+    {
+      "paper": "III",
+      "record": 25037817,
+      "archived_filename": "GIDEON_Paper_III_Preprint_v1.0.2_PINNED.pdf",
+      "archive_version": "1.0.2 pinned",
+      "record_url": "https://zenodo.org/records/25037817",
+      "public_bytes_verified": false
+    },
+    {
+      "paper": "IV",
+      "record": 25040987,
+      "archived_filename": "GIDEON_Paper_IV_v1_6.pdf",
+      "archive_version": "1.6",
+      "repository_source": "papers/IV/GIDEON_Paper_IV_v1_6.tex",
+      "record_url": "https://zenodo.org/records/25040987",
+      "public_bytes_verified": false
+    }
+  ]
+}
