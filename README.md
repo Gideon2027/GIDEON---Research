@@ -23,7 +23,13 @@ The manuscripts are preprints. Publication in an archive does not imply peer rev
 
 ## Reproducibility
 
-This repository is being initialized. The intended contents are release-matched proof materials, computational experiments, test fixtures, and reproduction instructions. These artifacts have not yet been deposited here. Public release materials will be reviewed for provenance, redistribution permissions, and consistency with the archived manuscripts before inclusion.
+Available now:
+
+- [Publication manifest](papers/manifest.json): four archived manuscript versions and public record links.
+- [Paper IV v1.6 LaTeX manuscript](papers/IV/GIDEON_Paper_IV_v1_6.tex): author-authorized archived source, verified by exact text readback against the Drive source; equivalence to the public Zenodo file has not been independently established.
+- [Paper IV supplemental subset-DP reference experiment](experiments/paper_iv/README.md): deterministic comparison against exhaustive enumeration on 500 synthetic cases, with zero observed disagreements.
+
+The original frozen benchmark package and the exact published PDF files are not yet mirrored here. Public archival metadata, redistribution permissions and byte-level identity remain to be verified. The supplemental experiment is not a reproduction of the original benchmark results.
 
 This repository does not contain the proprietary GIDEON application.
 
