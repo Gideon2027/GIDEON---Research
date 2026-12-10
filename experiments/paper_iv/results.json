@@ -1,0 +1,11 @@
+{
+  "seed": 20261210,
+  "cases": 500,
+  "feasible": 339,
+  "infeasible": 161,
+  "partialWindows": 478,
+  "retentionTwoCycles": 217,
+  "mismatches": 0,
+  "scope": "Small integer-weight instances, exact single-window peak recurrence versus exhaustive legal-order enumeration; not a replay of the manuscript benchmarks.",
+  "execution": "JavaScript functions executed before commit; source read back exactly."
+}
