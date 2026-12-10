@@ -1,0 +1,404 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{microtype}
+\emergencystretch=1.5em
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\title{Linear-Time Precedence-Bottleneck Factorization, Window Skip-Peeling, Bounded-Window Dynamic Programming, and Counterexample-Guided Certified Multi-Resource Scheduling}
+\author{Daniel L. Hartzog \\ GIDEON Research Initiative}
+\date{10 December 2026 \;\textbar\; Paper IV --- Preprint, version 1.6}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We extend the vector-resource retention scheduling and flow-certified workflow framework of our companion paper (Paper~III~\cite{HartzogPaperIII}) to large-scale, multi-resource compute graphs. While Paper~III established a polynomially computable structural dominance envelope $M$, an NP-hard executable dominance envelope $E_B$, and a canonical fixed-library closure $C_{B,L}$ satisfying $S \subseteq C_{B,L} \subseteq E_B \subseteq M$, exploratory Python benchmarks on small synthetic graphs ($n \le 16$) showed higher wall-clock time and traced memory overhead than unrestricted search, and did not address automated library discovery or minimum-peak optimization.
+
+Here we establish four structural and algorithmic results within the exact Paper~III model. First, we characterize the \emph{cold-start dominance barrier} ($F(\emptyset)=0$) on persistent-stream DAGs, prove \emph{forced-prefix feasibility equivalence} (Proposition~1), and give an explicit structural sufficient condition (single-exit discharge with non-expanding outgoing weight, Corollary~2) under which subsequent layer blocks are dominant and eligible for canonical closure inclusion after ignition. Second, we prove \emph{exact window constant-shift (skip-peeling) equivalence} (Lemma~3) and \emph{canonical precedence-bottleneck factorization} (Theorem~4): for any legal window $[S, A]$, the set of all exact precedence bottlenecks satisfying $A \setminus S \subseteq \mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b)$ is automatically totally ordered by $\preceq_P^*$, forces both pre- and post-bottleneck states $A_i^-, A_i$ (isolating each bottleneck as an $O(d)$ singleton window), is computable in $O(|A \setminus S| + |E_P|)$ time and $O(|A \setminus S|)$ space via a two-sweep topological algorithm, and losslessly decomposes both cap-feasibility and exact minimum-peak optimization in a designated resource coordinate at fixed bounds on the remaining coordinates. Third, we prove an \emph{exact bounded-window subset dynamic programming} result (Theorem~6), certifying both feasibility and infeasibility below the optimum over arbitrary rational weights in $O(m \cdot 2^k \cdot k \cdot d + |E_P| + |E_D|)$ arithmetic operations and $O(2^k \operatorname{poly}(N))$ bit time (where $N$ is total input encoding length), establishing fixed-parameter tractability in the maximum bottleneck-window size $k$. Fourth, we introduce \emph{Theorem~III.2 CEGAR} (Algorithm~\ref{alg:cegar}), using Paper~III's min-cut violating ideals to iteratively repair non-dominant candidate blocks across cross-layer retention horizons.
+
+Across frozen C++20/Python checkpoints (\texttt{CP-SYS-01}--\texttt{CP-SYS-05} and Release~v1.3), these results validate on 360 randomized multi-coordinate closure contexts (0 failures), all 32,768 topologically labeled 6-vertex DAGs for two-sweep bottleneck detection (0 mismatches), and 165 brute-force minimum-peak differential instances at $n \in [9, 16]$ with nonempty persistent skip sets $P_{\mathrm{out}}$ and $\ge 5$ windows (0 disagreements). On 9 schema-validated \texttt{.onnx} architectural templates, our optimizer achieves \textbf{9/9 exact optimum agreement} with \texttt{AddHint}-seeded 4-thread Google OR-Tools CP-SAT~9.15 (60\,s budget; 0 timeouts), running \textbf{26.7$\times$--2,883.8$\times$ faster} on pure solve time. In native C++20 \texttt{-O3}, it certifies exact minimum-peak schedules on four $\sim$10,000-node templates, one 2,801-node KV-cache template, and one 2,196-node irregular non-tiled multi-skip DAG in \textbf{0.83--4.56\,ms}, reducing peak primary resource usage by up to \textbf{34.8\%} over all heuristic baselines (median 0.0\%, certifying heuristic optimality on five tied instances). Dynamic CEGAR discovery does not inherit fixed-library polynomiality, and evaluation on third-party pretrained model exports on physical GPUs remains future work.
+\end{abstract}
+
+\noindent\textbf{Keywords.} Resource-constrained scheduling; peak memory minimization; precedence bottlenecks; poset ordinal-sum decomposition; skip-peeling; fixed-parameter tractability; submodular min-cut; counterexample-guided discovery; ONNX compute graphs.
+
+\noindent\textbf{Status.} Preprint manuscript (version 1.6; supersedes v1.0--v1.5, all preserved unchanged in the project archive); not peer reviewed.
+
+\section{Introduction}
+
+Scheduling computation DAGs under simultaneous multi-resource capacity constraints (such as device memory, on-chip scratchpad, and host staging buffers) is a central problem in machine learning compilation and governed workflow execution. In our companion Paper~III~\cite{HartzogPaperIII}, we formulated a finite sequential one-shot retention model with mandatory precedence DAG $P$, separately specified (possibly cyclic) retention digraph $D$, and componentwise nonnegative rational resource vectors $a_v \ge r_v \ge 0$. Paper~III specialized classical weighted directed-hypergraph cuts~\cite{Schrijver2003} and maximum-weight closure~\cite{Picard1976} to obtain an exact per-coordinate flow certificate for ideal-sensitive block dominance (Theorem~III.2), context transfer (Proposition~III.3), a canonical residualized fixed-library closure $C_{B,L}$ (Theorem~III.4), and the endpoint hierarchy $S \subseteq C_{B,L} \subseteq E_B \subseteq M$, separating the polynomially computable structural envelope $M$ from the NP-complete executability decision $E_B = M$.
+
+However, Paper~III's exploratory empirical study (\texttt{PV-01}, $n \le 16$ in Python) left four gaps between mathematical validity and scalable practical scheduling:
+\begin{enumerate}
+  \item \textbf{Fixed overhead vs.\ search explosion:} On tiny Python instances averaging $\sim 40$ BFS states, per-step max-flow construction made structured closure $1.69\times$ slower than unrestricted BFS despite reducing discovered states by $67.17\%$.
+  \item \textbf{Cold-start dominance barrier:} From $S = \emptyset$ ($F(\emptyset)=0$), any layered graph carrying a persistent inter-layer activation stream ($F(\mathrm{Layer}_{1..k}) > 0$ for all $k < L$) admits \emph{no} proper dominant prefix relative to $\emptyset$, stalling root-level closure.
+  \item \textbf{Unbounded-horizon nested skips and tangled retention:} Deep U-Net architectures retain encoder skip tensors across $\Omega(n)$ operations until matching decoder stages, preventing local dominance; conversely, sliding-window attention and cross-layer skips cross single-entry single-exit (SESE) boundaries, defeating static topological motif libraries.
+  \item \textbf{Feasibility vs.\ exact minimum-peak optimization:} Certifying $C_{B,L} = M = V$ establishes cap-feasibility at a fixed capacity vector $B$, not minimum possible peak usage in a designated coordinate subject to bounds on the remaining coordinates.
+\end{enumerate}
+
+This paper closes all four gaps within the exact Paper~III model. Section~2 recalls the controlling definitions. Section~3 characterizes the cold-start dominance barrier, proves forced-prefix feasibility equivalence (Proposition~1), and establishes a checkable structural sufficient condition for post-ignition dominance and closure eligibility (Corollary~2). Section~4 proves exact window constant-shift skip-peeling (Lemma~3), canonical precedence-bottleneck factorization with $2|\mathcal{B}|$ forced pre/post states and a linear-time $O(|A\setminus S| + |E_P|)$ two-sweep detector (Theorem~4 and Corollary~5), and exact bounded-window subset dynamic programming establishing $O(2^k \operatorname{poly}(N))$ bit-complexity FPT optimality certification over arbitrary rational weights without binary search (Theorem~6). Section~5 combines Cooper--Harvey--Kennedy SESE post-dominator mining with DFS branch-sequential ordering, Proposition~III.3 sparse-certificate caching, and \emph{Theorem~III.2 CEGAR} (Algorithm~\ref{alg:cegar}). Section~6 presents reproducible C++20/Python empirical evidence. Section~7 positions our results precisely against Jin et al.~\cite{Jin2023}, Kayaaslan et al.~\cite{Kayaaslan2018}, and Habib--M\"ohring's poset decomposition diameter~\cite{Habib1987,Mohring1989}, and states limitations and open problems. Appendix~A prints the exact CP-SAT formulation.
+
+\section{Model and Preliminaries}
+
+We adopt the exact sequential retention model of Paper~III~\cite{HartzogPaperIII}. Let $V$ be a finite set of $n$ jobs, $P = (V, E_P)$ a mandatory precedence DAG, and $D = (V, E_D)$ a finite simple loopless retention digraph on $V$ (which may contain cycles and need not coincide with $P$). An arc $u \to v$ of $D$ specifies that the output of $u$ remains resident until $v$ completes. For $d \ge 1$ resource coordinates, each job $v \in V$ has nonnegative rational vectors $a_v, r_v \in \mathbb{Q}_{\ge 0}^d$ with $a_v \ge r_v \ge 0$ componentwise, where $a_v$ is the instantaneous execution increment (output allocation plus temporary workspace) and $r_v$ is the retained output weight.
+
+A completed set $X \subseteq V$ is \emph{legal} if it is a $P$-ideal (downward-closed under $P$). Let $T_u = \{u\} \cup N_D^+(u)$. For each coordinate $j \in \{1, \dots, d\}$, the resident occupancy is
+\begin{equation}
+  F_j(X) = \sum_{u \in X} r_{u,j} - \sum_{u : T_u \subseteq X} r_{u,j} = \sum_{\substack{u \in X \\ T_u \not\subseteq X}} r_{u,j}.
+\end{equation}
+As established in~\cite{HartzogPaperIII}, $F_j$ is an exact specialization of Schrijver's weighted directed-hypergraph cut function~\cite[Ch.~44]{Schrijver2003} and is therefore coordinatewise submodular on the distributive lattice of $P$-ideals~\cite{FujishigeTomizawa1983}.
+
+Fix legal ideals $S \subseteq A \subseteq V$ and a capacity vector $B \in \mathbb{Q}_{\ge 0}^d$ with $F(S) \le B$, and write $[S, A]$ for the interval of legal ideals between $S$ and $A$. At legal state $X \in [S, A]$, a job $v \in A \setminus X$ is \emph{ready} if $N_P^-(v) \subseteq X$, and \emph{affordable at $B$} if $F(X) + a_v \le B$ componentwise. An endpoint $W \in [S, A]$ is \emph{dominant relative to $S$} if $F(W) \le F(X)$ for every legal $X \in [S, W]$, and \emph{cap-executable relative to $S, B$} if some legal order of $W \setminus S$ from $S$ is affordable at every event. From Paper~III~\cite{HartzogPaperIII}:
+\begin{itemize}
+  \item $M$ is the unique inclusion-largest dominant endpoint in $[S, A]$, computable in polynomial time by iterated Picard maximum closure~\cite{Picard1976};
+  \item $E_B$ is the unique inclusion-largest cap-executable dominant endpoint in $[S, A]$, and deciding $E_B = M$ is NP-complete;
+  \item For a fixed explicit finite library $L$ of non-repeating ordered job lists, repeated promotion of legal, affordable, dominant nonempty residual lists terminates in a unique, tie-independent canonical closure $C_{B,L}$ satisfying $S \subseteq C_{B,L} \subseteq E_B \subseteq M$ (\textbf{Theorem~III.4});
+  \item For any legal $W = S \cup U$, \textbf{Theorem~III.2} characterizes the coordinatewise residual deficit $q - m = F_j(W) - \min_{X \in [S, W]} F_j(X)$ via a bipartite max-flow network on discharges $G_W = \{u \in W : T_u \subseteq W\}$ and jobs $U$, where a nonsaturating minimum cut yields an explicit legal violating ideal $X_{\mathrm{viol}} \in [S, W]$ with $F_j(X_{\mathrm{viol}}) < F_j(W)$, and a saturated flow certificate transfers unchanged to any larger legal context $S' \supseteq S$ disjoint from $U$ (\textbf{Proposition~III.3}).
+\end{itemize}
+
+\section{Cold-Start Dominance Barrier and Forced-Prefix Ignition}
+
+In neural network and pipeline DAGs, starting from $S = \emptyset$ yields $F(\emptyset) = 0$. If every intermediate layer $1 \le k < L$ passes a positive-weight activation tensor to layer $k+1$, then $F(\mathrm{Layer}_{1..k}) > 0 = F(\emptyset)$ for every $k < L$. Consequently, \emph{no} proper prefix of layers is dominant relative to $\emptyset$, even when each individual layer $k \ge 2$ maintains or reduces steady-state occupancy. We refer to this structural obstruction as the \emph{cold-start dominance barrier}.
+
+\begin{proposition}[Forced-prefix feasibility equivalence]
+Let $[S, A]$ be a legal window with capacity vector $B \in \mathbb{Q}_{\ge 0}^d$ and $F(S) \le B$. Suppose $v_0 \in A \setminus S$ is the unique $P$-ready job in $A \setminus S$, i.e., $\{v \in A \setminus S : N_P^-(v) \subseteq S\} = \{v_0\}$. Then:
+\begin{enumerate}
+  \item If $F(S) + a_{v_0} \not\le B$, no cap-feasible legal schedule from $S$ to $A$ exists.
+  \item If $F(S) + a_{v_0} \le B$, then $S' = S \cup \{v_0\}$ satisfies $F(S') \le B$, and a cap-feasible legal schedule from $S$ to $A$ exists if and only if a cap-feasible legal schedule from $S'$ to $A$ exists; moreover, every legal schedule from $S$ to $A$ begins with $v_0$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+Let $\sigma = (v_1, \dots, v_k)$ be any legal order of $A \setminus S$ from $S$. Legality of the first step requires $N_P^-(v_1) \subseteq S$, which forces $v_1 = v_0$ by uniqueness. Affordability of the first event requires $F(S) + a_{v_0} \le B$, establishing~(1). When $F(S) + a_{v_0} \le B$, adding $v_0$ increases occupancy by at most $r_{v_0}$ (and may discharge predecessors in $D$), so $F(S') \le F(S) + r_{v_0} \le F(S) + a_{v_0} \le B$. Thus $[S', A]$ is a valid legal window at cap $B$. The suffix $(v_2, \dots, v_k)$ is a cap-feasible legal order of $A \setminus S'$ from $S'$; conversely, prepending $v_0$ to any cap-feasible legal order of $A \setminus S'$ from $S'$ yields a cap-feasible legal order of $A \setminus S$ from $S$, establishing~(2).
+\end{proof}
+
+Iterating Proposition~1 until $S = A$, infeasibility is detected, or at least two jobs are simultaneously ready produces the \emph{forced-ignited state} $S_{\mathrm{ign}}$ in $O(d|V| + |E_P| + |E_D|)$ time. If the initial layer has width $\ge 2$, then $S_{\mathrm{ign}} = S$ and ignition does not advance. When $S_{\mathrm{ign}} \supsetneq S$, the following checkable structural condition guarantees dominance and canonical closure inclusion:
+
+\begin{corollary}[Single-exit non-expanding block dominance and closure inclusion]
+Let $W = S_{\mathrm{ign}} \cup U \in [S_{\mathrm{ign}}, A]$ be a legal block with $U \neq \emptyset$, and define the set of producers from $S_{\mathrm{ign}}$ discharged by $U$ and the set of producers in $U$ remaining live after $W$:
+\[
+  D_{\mathrm{dis}}(U) = \{u \in S_{\mathrm{ign}} : T_u \not\subseteq S_{\mathrm{ign}} \text{ and } T_u \subseteq W\}, \qquad
+  R_{\mathrm{live}}(U) = \{u \in U : T_u \not\subseteq W\}.
+\]
+Suppose that: (i) $U$ has a unique $P$-maximal exit job $w_U \in U$ (so $U \subseteq \mathrm{Anc}_P(w_U)$) such that $w_U \in T_u$ for every $u \in D_{\mathrm{dis}}(U)$ (no incoming producer from $S_{\mathrm{ign}}$ discharges strictly before $w_U$); and (ii) $\sum_{u \in R_{\mathrm{live}}(U)} r_u \le \sum_{u \in D_{\mathrm{dis}}(U)} r_u$ componentwise. Then $W$ is dominant relative to $S_{\mathrm{ign}}$. Moreover, if $L$ contains a cap-affordable legal order of $U$ from $S_{\mathrm{ign}}$, then $U$ is eligible for immediate promotion at $S_{\mathrm{ign}}$, and by Paper~III Theorem~III.4 (canonical closure confluence and residualized monotonicity~\cite{HartzogPaperIII}), $W \subseteq C_{B,L}(S_{\mathrm{ign}})$ holds regardless of promotion tie-breaking order.
+\end{corollary}
+
+\begin{proof}
+Let $X \in [S_{\mathrm{ign}}, W]$ be any proper legal ideal ($X \subsetneq W$). Because $w_U$ is the unique $P$-maximal element of $U$, $w_U \notin X$. By~(i), no $u \in D_{\mathrm{dis}}(U)$ satisfies $T_u \subseteq X$, so every producer in $S_{\mathrm{ign}}$ that was live at $S_{\mathrm{ign}}$ remains live at $X$. Since $r \ge 0$, it follows that $F(X) \ge F(S_{\mathrm{ign}})$. At $X = W$, subtracting discharged producers and adding newly live producers gives $F(W) = F(S_{\mathrm{ign}}) - \sum_{u \in D_{\mathrm{dis}}(U)} r_u + \sum_{u \in R_{\mathrm{live}}(U)} r_u \le F(S_{\mathrm{ign}}) \le F(X)$ by~(ii). Thus $W$ is dominant relative to $S_{\mathrm{ign}}$. When $L$ contains an affordable legal order $\pi$ of $U$ from $S_{\mathrm{ign}}$, promoting $\pi$ immediately reaches $W$; because Theorem~III.4 guarantees that $C_{B,L}(S_{\mathrm{ign}})$ is unique and independent of promotion order, $W \subseteq C_{B,L}(S_{\mathrm{ign}})$ holds even if other eligible blocks are promoted first.
+\end{proof}
+
+Corollary~2 applies directly to residual Transformer/MoE blocks where the residual add/join node $w_U$ is the last consumer of the previous layer's activation stream ($D_{\mathrm{dis}}(U)$) and passes a same-width stream tensor forward ($R_{\mathrm{live}}(U) = \{w_U\}$). Without conditions~(i)--(ii) (e.g., an expanding layer retaining strictly more weight than it discharges), Proposition~1 establishes feasibility equivalence rather than dominance.
+
+\section{Window Skip-Peeling, Linear-Time Precedence-Bottleneck Factorization, and Bounded-Window Dynamic Programming}
+
+Forced-prefix ignition addresses bounded-horizon streams with a unique entry chain, but cannot by itself localize $\Omega(n)$-horizon nested skip connections (such as deep U-Net encoder-to-decoder skip tensors) or certify minimum-peak optimality. We resolve both via three exact structural results.
+
+\begin{lemma}[Exact window constant-shift / skip-peeling equivalence]
+Fix a legal window $[S, A]$ and capacity vector $B \in \mathbb{Q}_{\ge 0}^d$ with $F(S) \le B$. Define the set of \emph{window-persistent producers}
+\[
+  P_{\mathrm{out}}(S, A) = \{u \in S : T_u \not\subseteq A\}, \qquad
+  K_j(S, A) = \sum_{u \in P_{\mathrm{out}}(S, A)} r_{u,j} \quad (j = 1, \dots, d).
+\]
+Let $\widetilde{F}$ be the resident occupancy function obtained by setting $r_u = 0$ (equivalently deleting all outgoing retention arcs) for every $u \in P_{\mathrm{out}}(S, A)$, and let $\widetilde{B} = B - K(S, A)$. Then for every legal ideal $X \in [S, A]$:
+\begin{enumerate}
+  \item $F_j(X) = K_j(S, A) + \widetilde{F}_j(X)$ for all $j \in \{1, \dots, d\}$, and $\widetilde{B} \ge \widetilde{F}(S) \ge 0$;
+  \item A ready job $v \in A \setminus X$ is affordable at $(X, B)$ under $F$ if and only if it is affordable at $(X, \widetilde{B})$ under $\widetilde{F}$;
+  \item An endpoint $W \in [S, A]$ is dominant (resp.\ cap-executable at $B$) relative to $S$ under $(F, B)$ if and only if it is dominant (resp.\ cap-executable at $\widetilde{B}$) relative to $S$ under $(\widetilde{F}, \widetilde{B})$. In particular, $M$, $E_B$, and (for any fixed explicit library $L$) $C_{B,L}$ are identical under $(F, B)$ and $(\widetilde{F}, \widetilde{B})$.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+For every $u \in P_{\mathrm{out}}(S, A)$ and every $X \in [S, A]$, we have $u \in S \subseteq X$ and $T_u \not\subseteq A \supseteq X$, so $T_u \not\subseteq X$ holds identically on $[S, A]$. Splitting eq.~(1) into $u \in P_{\mathrm{out}}(S, A)$ and $u \in X \setminus P_{\mathrm{out}}(S, A)$ yields $F_j(X) = K_j(S, A) + \widetilde{F}_j(X)$. Because $S \subseteq A$, every $u \in P_{\mathrm{out}}(S, A)$ also satisfies $T_u \not\subseteq S$, so $K(S, A) \le F(S) \le B$, giving $\widetilde{B} = B - K(S, A) \ge \widetilde{F}(S) \ge 0$ and proving~(1). Subtracting the constant vector $K(S, A)$ from both sides of $F(X) + a_v \le B$ and $F(W) \le F(X)$ gives~(2) and~(3).
+\end{proof}
+
+\begin{remark}[Compact local representation]
+On $[S, A]$, let $D_{\mathrm{bd}}(S, A) = \{u \in S \setminus P_{\mathrm{out}}(S, A) : N_D^+(u) \cap (A \setminus S) \neq \emptyset\}$ be the completed boundary producers that discharge within $A \setminus S$. Any retention consumer $w \in N_D^+(u)$ of a local vertex $u \in D_{\mathrm{bd}}(S, A) \cup (A \setminus S)$ falls into three disjoint cases: (i) $w \in D_{\mathrm{bd}}(S, A) \cup (A \setminus S)$ (keep arc $u \to w$); (ii) $w \in S \setminus D_{\mathrm{bd}}(S, A)$ (already completed in $S$, so omit arc $u \to w$); or (iii) $w \notin A$ (outside the window, so redirect $u \to z_{\mathrm{out}}$ to a single unexecuted dummy sink $z_{\mathrm{out}} \notin A$). Omitting case~(ii) is essential: redirecting already-completed consumers to $z_{\mathrm{out}}$ would spuriously keep $u$ live throughout $[S, A]$. With $P_{\mathrm{out}}(S, A)$ excluded and case~(ii) omitted, the compact submodel on $D_{\mathrm{bd}}(S, A) \cup (A \setminus S) \cup \{z_{\mathrm{out}}\}$ reproduces $\widetilde{F}(X)$ identically for all $X \in [S, A]$.
+\end{remark}
+
+We now characterize when a legal window $[S, A]$ factors losslessly into independent subwindows. Write $x \preceq_P^* y$ if $y$ is reachable from $x$ in $P$ (allowing $x = y$), and let $\mathrm{Anc}_P(b) = \{x \in V : x \preceq_P^* b\}$ and $\mathrm{Desc}_P(b) = \{y \in V : b \preceq_P^* y\}$. A job $b \in A \setminus S$ is an \emph{exact precedence bottleneck} of $[S, A]$ if
+\begin{equation}
+  A \setminus S \subseteq \mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b).
+\end{equation}
+Condition~(2) is strictly more permissive than lying on a $\mathrm{START} \to \mathrm{END}$ dominator chain of $P$: a long-range skip arc $u \to w$ in $P$ with $u \prec_P^* b \prec_P^* w$ removes $b$ from the dominator chain of $\mathrm{END}$, yet $b$ still satisfies~(2) because $u \in \mathrm{Anc}_P(b)$ and $w \in \mathrm{Desc}_P(b)$. Conceptually, condition~(2) identifies all singleton summands in the ordinal-sum decomposition of the finite poset $(A \setminus S, \preceq_P^*)$~\cite{Habib1987,Kayaaslan2018}, lifted here to multi-resource decoupled retention with constant-shift peeling $K$.
+
+\begin{theorem}[Canonical precedence-bottleneck factorization and linear two-sweep detection]
+Fix a legal window $[S, A]$ and let $\mathcal{B} = \{b \in A \setminus S : A \setminus S \subseteq \mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b)\}$ be the set of all exact precedence bottlenecks of $[S, A]$. Then:
+\begin{enumerate}
+  \item \textbf{Canonical total order and $2|\mathcal{B}|$ forced states:} $\mathcal{B}$ is automatically totally ordered by $\preceq_P^*$, say $b_1 \prec_P^* b_2 \prec_P^* \dots \prec_P^* b_r$. Every legal schedule $\sigma$ of $A \setminus S$ from $S$ passes in order through both the pre-bottleneck state $A_i^- = S \cup ((\mathrm{Anc}_P(b_i) \setminus \{b_i\}) \cap A)$ and the post-bottleneck state $A_i = S \cup (\mathrm{Anc}_P(b_i) \cap A)$ for every $i \in \{1, \dots, r\}$, isolating each bottleneck $b_i$ as its own singleton window $[A_i^-, A_i]$ of size $1$.
+  \item \textbf{Exact cap-feasibility factorization:} Let $S = W_0 \subsetneq W_1 \subsetneq \dots \subsetneq W_m = A$ be the distinct forced states among $\{S, A\} \cup \{A_i^-, A_i : 1 \le i \le r\}$ (with $m \le 2r + 1$). A cap-feasible legal schedule from $S$ to $A$ at cap $B \in \mathbb{Q}_{\ge 0}^d$ exists if and only if $F(W_{i-1}) \le B$ and the local window $[W_{i-1}, W_i]$ admits a cap-feasible legal schedule at reduced cap $\widetilde{B}_i = B - K(W_{i-1}, W_i)$ under $\widetilde{F}^{(i)}$ for every $i \in \{1, \dots, m\}$.
+  \item \textbf{Exact minimum-peak factorization:} Fix capacity bounds $B_{-1} = (B_2, \dots, B_d) \in \mathbb{Q}_{\ge 0}^{d-1}$ on coordinates $2, \dots, d$, and define $\mathrm{OPT}_1([S, A] \mid B_{-1})$ as the minimum coordinate-1 capacity $B_1$ admitting a legal schedule of $[S, A]$ respecting $B_{-1}$ (with the convention $\mathrm{OPT}_1([W_{i-1}, W_i] \mid B_{-1}') = +\infty$ whenever any coordinate of $B_{-1}'$ is negative or no legal schedule respects $B_{-1}'$). Then
+  \begin{equation}
+    \mathrm{OPT}_1([S, A] \mid B_{-1}) = \max_{i=1}^m \Big( K_1(W_{i-1}, W_i) + \mathrm{OPT}_1\big([W_{i-1}, W_i] \mid B_{-1} - K_{-1}(W_{i-1}, W_i)\big) \Big).
+  \end{equation}
+  \item \textbf{Linear-time two-sweep detection and shift maintenance:} Let $\pi = (v_0, \dots, v_{p-1})$ ($p = |A \setminus S|$) be any topological order of $P|_{A \setminus S}$ produced by a forward Kahn sweep. A vertex $b = v_t$ belongs to $\mathcal{B}$ if and only if $v_t$ is the unique ready vertex immediately before it is popped in the forward sweep along $\pi$ \emph{and} the unique reverse-ready vertex immediately before it is popped in the reverse sweep along $\pi^{\mathrm{rev}} = (v_{p-1}, \dots, v_0)$ on $P^{\mathrm{rev}}|_{A \setminus S}$. Consequently, $\mathcal{B}$ and all forced states $W_0, \dots, W_m$ are computed in $O(|A \setminus S| + |E_P|)$ time and $O(|A \setminus S|)$ space, and all shift vectors $K(W_{i-1}, W_i)$ are maintained incrementally across all $m$ windows in $O(d|V| + |E_D|)$ total time.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+For~(1), if $b, b' \in \mathcal{B}$, then $b' \in A \setminus S \subseteq \mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b)$, so $b' \preceq_P^* b$ or $b \preceq_P^* b'$; antisymmetry of the DAG $P$ makes $\preceq_P^*$ a total order on $\mathcal{B}$. Let $\sigma$ be any legal order of $A \setminus S$ from $S$, and let $P_{\mathrm{pre}}$ (resp.\ $P_{\mathrm{post}}$) be the completed set immediately before (resp.\ after) $b_i$ executes. Since $P_{\mathrm{pre}}$ is a $P$-ideal containing $S$ and all strict $P$-ancestors of $b_i$ in $A$, we have $A_i^- \subseteq P_{\mathrm{pre}}$. Conversely, if $y \in A \setminus A_i^-$, then either $y = b_i$ or $y \in (A \setminus S) \setminus \mathrm{Anc}_P(b_i)$, whence $b_i \prec_P^* y$ by~(2); in neither case can $y$ precede $b_i$ in $\sigma$, so $y \notin P_{\mathrm{pre}}$. Hence $P_{\mathrm{pre}} = A_i^-$, and therefore $P_{\mathrm{post}} = A_i^- \cup \{b_i\} = A_i$. Since $b_1 \prec_P^* \dots \prec_P^* b_r$, all $A_i^-, A_i$ appear in order.
+
+For~(2), by~(1) every legal schedule $\sigma$ from $S$ to $A$ factors uniquely as $\sigma = \sigma_1 \cdots \sigma_m$ with each $\sigma_i$ a legal order of $W_i \setminus W_{i-1}$ from $W_{i-1}$, and conversely concatenating any such $\sigma_i$ is legal because each $W_i$ is a $P$-ideal. In any cap-feasible schedule at $B$, immediately after the final job $v$ completing $W_{i-1}$ executes from state $X$, we have $F(W_{i-1}) \le F(X) + r_v \le F(X) + a_v \le B$, so the hypothesis $F(W_{i-1}) \le B$ of Lemma~3 holds for every window. Applying Lemma~3 to each $[W_{i-1}, W_i]$ yields~(2).
+
+For~(3), by~(2) a coordinate-1 capacity $B_1$ is feasible for $[S, A]$ under $B_{-1}$ if and only if for every $i \in \{1, \dots, m\}$, $B_{-1} - K_{-1}(W_{i-1}, W_i) \ge 0$ and $B_1 - K_1(W_{i-1}, W_i) \ge \mathrm{OPT}_1([W_{i-1}, W_i] \mid B_{-1} - K_{-1}(W_{i-1}, W_i))$. Taking the minimum such $B_1$ yields~(3) (including the $+\infty$ infeasible case).
+
+For~(4), let $R_{\mathrm{fwd}} = \{v_0, \dots, v_{t-1}\}$ and $R_{\mathrm{rev}} = \{v_{t+1}, \dots, v_{p-1}\}$. If $v_t \in \mathcal{B}$, then by~(1) $R_{\mathrm{fwd}} = (\mathrm{Anc}_P(v_t) \setminus \{v_t\}) \cap (A \setminus S)$ and $R_{\mathrm{rev}} = (\mathrm{Desc}_P(v_t) \setminus \{v_t\}) \cap (A \setminus S)$, so immediately before $v_t$ is popped in the forward sweep the remaining set is $\mathrm{Desc}_P(v_t) \cap (A \setminus S)$, whose unique minimal element is $v_t$; symmetrically, $v_t$ is uniquely reverse-ready immediately before it is popped in the reverse sweep along $\pi^{\mathrm{rev}}$. Conversely, if $v_t$ is uniquely ready at step $t$ of the forward sweep, every remaining vertex in $(A \setminus S) \setminus R_{\mathrm{fwd}}$ is reachable from some minimal element of $(A \setminus S) \setminus R_{\mathrm{fwd}}$, hence from $v_t$, giving $\{v_t, \dots, v_{p-1}\} \subseteq \mathrm{Desc}_P(v_t)$. Symmetrically, if $v_t$ is uniquely reverse-ready at step $p-1-t$ of the reverse sweep along $\pi^{\mathrm{rev}}$, then $\{v_0, \dots, v_t\} \subseteq \mathrm{Anc}_P(v_t)$. Taking the union gives $A \setminus S = \{v_0, \dots, v_{p-1}\} \subseteq \mathrm{Anc}_P(v_t) \cup \mathrm{Desc}_P(v_t)$, so $v_t \in \mathcal{B}$. (Using the \emph{exact same} order $\pi$ in reverse is essential: on the 4-vertex diamond $a \to b \to c$, $a \to x \to c$, independent sweeps could both pop $x$ before $b$, making $b$ appear uniquely ready in both sweeps even though $b \notin \mathcal{B}$; along a fixed $\pi = (a, x, b, c)$, $b$ has two reverse-ready vertices $\{b, x\}$ in $\pi^{\mathrm{rev}}$ and is correctly rejected.) Both sweeps take $O(p + |E_P|)$ time and $O(p)$ space, and the forced states are contiguous prefixes of $\pi$. Finally, indexing each job by $\mathrm{win}(v) \in \{1, \dots, m\}$, computing $\mathrm{last\_win}(u) = \max_{w \in T_u} \mathrm{win}(w)$ in $O(|V|+|E_D|)$, and sweeping $i = 1, \dots, m$ (subtracting $r_u$ for $\mathrm{last\_win}(u) = i$ before window $i$ and adding $r_u$ for $u \in W_i \setminus W_{i-1}$ with $\mathrm{last\_win}(u) > i$ after window $i$) maintains all $K(W_{i-1}, W_i)$ in $O(d|V| + |E_D|)$ total time.
+\end{proof}
+
+\begin{corollary}[Linear-time polynomial island]
+If every job of $A \setminus S$ is an exact precedence bottleneck ($\mathcal{B} = A \setminus S$), then every window $[W_{i-1}, W_i]$ is a singleton, the legal schedule is unique, and $\mathrm{OPT}_1([S, A] \mid B_{-1})$ is computed exactly in $O(d|V| + |E_P| + |E_D|)$ arithmetic operations.
+\end{corollary}
+
+Theorem~4 reduces global minimum-peak optimization to local windows $[W_{i-1}, W_i]$. We now state the exact per-window decision and optimality-certification procedure:
+
+\begin{theorem}[Exact bounded-window subset dynamic programming and FPT bound]
+Let $S = W_0 \subsetneq W_1 \subsetneq \dots \subsetneq W_m = A$ be the canonical bottleneck factorization of $[S, A]$ from Theorem~4, and let $k = \max_{1 \le i \le m} |W_i \setminus W_{i-1}|$ be the maximum bottleneck-window size. For each window $i \in \{1, \dots, m\}$ with reduced secondary cap $\widetilde{B}_{-1} = B_{-1} - K_{-1}(W_{i-1}, W_i) \ge 0$, define $\mathrm{dp}_i(X)$ over all legal $P$-ideals $X \in [W_{i-1}, W_i]$ by $\mathrm{dp}_i(W_{i-1}) = \widetilde{F}_1^{(i)}(W_{i-1})$ if $\widetilde{F}_{-1}^{(i)}(W_{i-1}) \le \widetilde{B}_{-1}$ (and $+\infty$ otherwise), and for $X \supsetneq W_{i-1}$ in increasing order of $|X|$:
+\begin{equation}
+  \mathrm{dp}_i(X) = \min_{\substack{v \in X \setminus W_{i-1} :\, X \setminus \{v\} \in [W_{i-1}, W_i], \\ \widetilde{F}_{-1}^{(i)}(X \setminus \{v\}) + a_{v,-1} \le \widetilde{B}_{-1}}} \max\!\Big(\mathrm{dp}_i(X \setminus \{v\}),\; \widetilde{F}_1^{(i)}(X \setminus \{v\}) + a_{v,1}\Big)
+\end{equation}
+(with $\min \emptyset = +\infty$). Then:
+\begin{enumerate}
+  \item $\mathrm{dp}_i(W_i) = \mathrm{OPT}_1([W_{i-1}, W_i] \mid \widetilde{B}_{-1})$ exactly over arbitrary rational weights $a_v, r_v \in \mathbb{Q}_{\ge 0}^d$, simultaneously certifying feasibility at $\mathrm{dp}_i(W_i)$ (by backtracking the achieving legal order) and exact infeasibility strictly below $\mathrm{dp}_i(W_i)$ (with no binary search or weight quantization required).
+  \item Combining $\max_{i=1}^m (K_1(W_{i-1}, W_i) + \mathrm{dp}_i(W_i))$ via Theorem~4(3) computes $\mathrm{OPT}_1([S, A] \mid B_{-1})$ and an achieving globally optimal schedule in $O(m \cdot 2^k \cdot k \cdot d + |E_P| + |E_D|)$ arithmetic operations over rational inputs, and in $O(2^k \operatorname{poly}(N))$ bit complexity where $N$ is the total bit-encoding length of $(P, D, r, a, B_{-1})$, establishing fixed-parameter tractability parameterized by $k$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+We prove by induction on $|X \setminus W_{i-1}|$ that $\mathrm{dp}_i(X)$ equals the minimum peak coordinate-1 occupancy over all legal schedules of $X \setminus W_{i-1}$ from $W_{i-1}$ that respect $\widetilde{B}_{-1}$ (or $+\infty$ if none exists). The base case $X = W_{i-1}$ is immediate. For $|X \setminus W_{i-1}| \ge 1$, any legal schedule $\sigma = (\sigma', v)$ of $X \setminus W_{i-1}$ ends with some maximal element $v$ of $X \setminus W_{i-1}$ in $P$, so $X' = X \setminus \{v\} \in [W_{i-1}, W_i]$ is a legal ideal with $|X' \setminus W_{i-1}| = |X \setminus W_{i-1}| - 1$. Because $\widetilde{F}^{(i)}(X')$ depends only on the completed set $X'$ and not on the order $\sigma'$, $\sigma$ respects $\widetilde{B}_{-1}$ if and only if $\sigma'$ respects $\widetilde{B}_{-1}$ and $\widetilde{F}_{-1}^{(i)}(X') + a_{v,-1} \le \widetilde{B}_{-1}$; its peak coordinate-1 occupancy is $\max(\mathrm{peak}_1(\sigma'), \widetilde{F}_1^{(i)}(X') + a_{v,1})$. Minimizing over all valid final jobs $v$ and applying the induction hypothesis yields eq.~(4) and proves~(1). Each window has at most $2^k$ subsets and at most $k$ transitions per subset, each evaluated in $O(d)$ arithmetic operations using incremental occupancy updates (and $O(d)$ for singleton windows), giving $O(m \cdot 2^k \cdot k \cdot d + |E_P| + |E_D|)$ arithmetic operations. Every intermediate value $\widetilde{F}_j^{(i)}(X') + a_{v,j}$ and $K_j(W_{i-1}, W_i) + \mathrm{dp}_i(W_i)$ is a sum of at most $|V| + 1$ input rational coordinates; scaling all weights in each coordinate by their least common denominator (whose bit length is $O(N)$) keeps every intermediate integer at $O(N)$ bits, so each arithmetic operation and comparison takes $\operatorname{poly}(N)$ bit time and the total bit complexity is $O(2^k \operatorname{poly}(N))$, proving~(2).
+\end{proof}
+
+\paragraph{Structural parameter positioning.}
+Our parameter $k = \max_i |W_i \setminus W_{i-1}|$ is a structural poset parameter closely related to Habib and M\"ohring's \emph{decomposition diameter}~\cite{Habib1987} (the maximum size of a prime quotient under iterative modular/substitution decomposition, with the standard trivial-poset convention that a singleton has size $1$; see also M\"ohring's survey~\cite{Mohring1989}). Note the distinction: Theorem~4's singleton-bottleneck factorization is induced exclusively by singleton ordinal-sum summands $\mathcal{B}$ and may be strictly coarser than the full canonical modular or ordinal-sum decomposition (for example, when two multi-vertex ordinal-sum summands appear consecutively with no singleton bottleneck between them). Because every window $W_i \setminus W_{i-1}$ is a module of $(A \setminus S, \preceq_P^*)$ and the top-level quotient over windows is a chain (prime size $2$ or trivial), every prime quotient of $(A \setminus S, \preceq_P^*)$ lies inside a single window $W_i \setminus W_{i-1}$, so $k$ upper-bounds the decomposition diameter while being computable in $O(n + |E_P|)$ time via Theorem~4(4). The operational value of Theorem~4 + Theorem~6 is that layered and skip-connected compute DAGs exhibit small $k$ ($k \le 12$ across our benchmarks), keeping Theorem~6's exact certifier in the millisecond regime.
+
+\section{SESE Mining, Certificate Caching, and Theorem~III.2 CEGAR}
+
+For large unfactored windows (where $k$ exceeds the subset-DP budget) or cap-feasibility certification directly inside Paper~III's workflow framework, we combine three algorithmic mechanisms:
+
+\paragraph{Hierarchical SESE post-dominator mining with DFS branch-sequential ordering.}
+Using the Cooper--Harvey--Kennedy iterative dominator algorithm~\cite{CHK2001} on $P$ and $P^{\mathrm{rev}}$, we extract compact SESE regions $(u, w)$ where $u$ dominates $w$, $w$ post-dominates $u$, and no internal node has a predecessor outside the region. Each SESE region is ordered by a \emph{DFS-priority topological sort} (preferring children of the most recently scheduled node) rather than BFS level-order: BFS interleaves parallel branches and multiplies workspace peaks, whereas DFS branch-sequential ordering completes one parallel branch before starting the next. Maximal linear chains and singletons are appended to form a generator-agnostic initial library $L_0$.
+
+\paragraph{Incremental occupancy tracking and Proposition~III.3 sparse-certificate caching.}
+Rather than recomputing $F(X)$ in $O(d|V| + |E_D|)$ per step, our C++20 engine maintains per-producer remaining obligation counts $\mathrm{pending}_D[u] = |T_u \setminus X|$ and per-job unreadiness counts $\mathrm{pending}_P[v]$, updating $F(X)$ in $O(d + d_D^-(v))$ per event with $O(1)$ rollback on rejected candidate replays. Before any max-flow call, an $O(d)$ pre-filter rejects candidates with $F(W) \not\le F(X)$, and singleton candidates skip max-flow entirely because $[X, X \cup \{v\}] = \{X, W\}$. For multi-job blocks $U$ that saturate Theorem~III.2's bipartite network, we cache the sparse list of discharge nodes $u \in G_W$ carrying positive flow. By Proposition~III.3, re-verifying $U$ at any later legal state $X'$ reduces to checking $T_u \subseteq X' \cup U$ for those cached discharges in $O(\mathrm{nnz})$ time with zero Dinic max-flow calls.
+
+\paragraph{Theorem~III.2 CEGAR (counterexample-guided retention-horizon discovery).}
+When retention arcs cross SESE boundaries (e.g., sliding-window attention $i \to i+2$) or branch orderings trigger greedy traps, static SESE mining leaves a gap $C_{B,L} \subsetneq M$. Algorithm~\ref{alg:cegar} matches our implementation (\texttt{python/cegar\_proposer.py}): an outer loop selects an untried ready, affordable seed $s \in M \setminus C$ and forms a $P$-downward-closed candidate block $U \subseteq M \setminus C$ (guaranteeing that $W = C \cup U$ is always a legal $P$-ideal before invoking Theorem~III.2). An explicit inner repair loop persists $U$ across up to $K_{\mathrm{rep}}$ counterexample-guided repairs (bounded by $U_{\max}$):
+\begin{itemize}
+  \item \textbf{Repair~A (Shrink to witness):} When Theorem~III.2 returns a strict legal violating ideal $C \subsetneq X_{\mathrm{viol}} \subsetneq C \cup U$, the implementation directly tests $X_{\mathrm{viol}}$ for dominance and affordable legal replay, promoting it immediately if certified.
+  \item \textbf{Repair~B (Expand to discharge offending obligations):} Otherwise, the live producers $O = \{u \in (C \cup U) \setminus X_{\mathrm{viol}} : N_D^+(u) \not\subseteq C \cup U\}$ (falling back to all $u \in C \cup U$ with consumers in $M \setminus (C \cup U)$ if $O = \emptyset$) identify the exact retention obligations preventing dominance. Pulling in their missing consumers $N_D^+(O) \cap (M \setminus (C \cup U))$ together with their $P$-ancestors in $M \setminus C$ preserves legality and grows $U$ across the retention horizon; if no new jobs are added ($U$ unchanged), the inner loop terminates and the outer loop reseeds.
+\end{itemize}
+Every discovered block is verified for both dominance (Theorem~III.2) and cap-affordable legal replay before entering $L$. Thus CEGAR preserves 100\% soundness, and Theorem~III.4's canonical closure confluence applies to the \emph{fixed resulting library} $L$ (not necessarily across different dynamic discovery trajectories). Dynamic library discovery is a sound heuristic and does \emph{not} inherit Paper~III's fixed-library polynomial-time bound.
+
+\begin{algorithm}[htbp]
+\caption{Theorem~III.2 CEGAR: Counterexample-Guided Dominance Discovery}
+\label{alg:cegar}
+\small
+\begin{algorithmic}[1]
+\Require Legal state $S$, envelope $M$, cap $B$, initial library $L_0$, outer budget $R_{\max}$, repair budget $K_{\mathrm{rep}}$, block limit $U_{\max}$
+\State $L \gets L_0$; \; $C \gets C_{B,L}(S)$; \; $\mathcal{T} \gets \emptyset$ \Comment{Canonical closure (Theorem~III.4); tried seeds $\mathcal{T}$}
+\For{$r = 1$ to $R_{\max}$ \textbf{while} $C \subsetneq M$}
+  \State $\mathcal{R} \gets \{v \in (M \setminus C) \setminus \mathcal{T} : N_P^-(v) \subseteq C \text{ and } F(C) + a_v \le B\}$
+  \If{$\mathcal{R} = \emptyset$} \textbf{break} \EndIf
+  \State Pick $s \in \mathcal{R}$ maximizing $|N_D^+(s) \cap (M \setminus C)|$; \; $\mathcal{T} \gets \mathcal{T} \cup \{s\}$
+  \State $U \gets \mathrm{Anc}_P\big(\{s\} \cup (N_D^+(s) \cap (M \setminus C))\big) \cap (M \setminus C)$ \Comment{Guarantees $C \cup U$ is legal}
+  \For{$t = 1$ to $K_{\mathrm{rep}}$ \textbf{while} $0 < |U| \le U_{\max}$}
+    \State $W \gets C \cup U$ \Comment{Legal $P$-ideal in $[C, M]$}
+    \State Query Theorem~III.2 min-cut oracle on $(C, W)$
+    \If{saturated on all coordinates $j \in \{1,\dots,d\}$}
+      \If{$U$ admits an affordable legal order $\pi$ from $C$ at cap $B$}
+        \State $L \gets \{\pi\} \cup L$; \; $C \gets C_{B,L}(S)$; \; $\mathcal{T} \gets \emptyset$; \; \textbf{break}
+      \Else
+        \State \textbf{break} \Comment{Replay budget exhausted; reseed in outer loop}
+      \EndIf
+    \Else \Comment{Min-cut returns legal violating ideal $X_{\mathrm{viol}} \in [C, W]$}
+      \If{$C \subsetneq X_{\mathrm{viol}} \subsetneq W$} \Comment{Repair~A: Test strict witness directly}
+        \If{$X_{\mathrm{viol}}$ is dominant from $C$ and admits affordable legal order $\pi_s$}
+          \State $L \gets \{\pi_s\} \cup L$; \; $C \gets C_{B,L}(S)$; \; $\mathcal{T} \gets \emptyset$; \; \textbf{break}
+        \EndIf
+      \EndIf
+      \State $O \gets \{u \in W \setminus X_{\mathrm{viol}} : N_D^+(u) \not\subseteq W\}$ \Comment{Repair~B: Expand offending skips}
+      \If{$O = \emptyset$} $O \gets \{u \in W : N_D^+(u) \cap (M \setminus W) \neq \emptyset\}$ \EndIf
+      \State $Q \gets N_D^+(O) \cap (M \setminus W)$
+      \If{$Q = \emptyset$} \textbf{break} \EndIf
+      \State $U_{\mathrm{add}} \gets \mathrm{Anc}_P(Q) \cap (M \setminus C)$ \Comment{Preserves $P$-ideal legality}
+      \If{$U_{\mathrm{add}} \subseteq U$} \textbf{break} \EndIf \Comment{Unchanged candidate; reseed}
+      \State $U \gets U \cup U_{\mathrm{add}}$
+    \EndIf
+  \EndFor
+\EndFor
+\State \Return $(L, C)$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Empirical Evaluation (\texttt{CP-SYS-01}--\texttt{CP-SYS-05} and Release~v1.3)}
+
+All experiments were executed in WSL2 Linux (\texttt{x86\_64}, \texttt{g++ 15.2.0} with \texttt{-O3} \texttt{-std=c++20} \texttt{-Wall} \texttt{-Wextra}, Python~3.14.4) with zero compiler warnings and deterministic seeds. All resource weights in Tables~\ref{tab:cpsat} and~\ref{tab:10k} are scaled integer resource units representing architectural templates (with secondary scratchpad cap $B_2 = 320$), rather than physical GPU HBM measurements; archived JSON receipts retain the legacy field name \texttt{peak\_hbm} for schema compatibility across \texttt{CP-SYS-01}--Release~v1.3. Frozen manifests pin all sources, schema-validated \texttt{.onnx} models, and JSON receipts by SHA-256.
+
+\subsection{Exactness Verification and End-to-End \texttt{CP-SYS-01} / \texttt{CP-SYS-05} Results}
+Four independent correctness suites passed with \textbf{0 failures}:
+\begin{enumerate}
+  \item \textbf{Closure and flow-certificate suite (\texttt{CP-SYS-01}):} 360/360 randomized multi-coordinate contexts ($n \in [4, 8]$, $d \in \{1, 2, 3\}$, cyclic $D$, zero weights) plus Paper~III's canonical witnesses matched brute-force ideal enumeration for $M$, confluence of $C_{B,L}$, cached vs.\ uncached equivalence, and cap-feasibility.
+  \item \textbf{Exhaustive two-sweep bottleneck verification (\texttt{CP-SYS-05}):} All \textbf{32,768} topologically labeled 6-vertex DAGs (37,674 bottleneck identifications) showed \textbf{0 mismatches} between Theorem~4(4)'s linear two-sweep detector and exact transitive closure.
+  \item \textbf{Brute-force minimum-peak differential suite (\texttt{CP-SYS-05}):} 165/165 randomized multi-coordinate instances at $n \in [9, 16]$, $d \in \{2, 3\}$ (74 feasible, 91 infeasible; all 165 with nonempty persistent skip set $P_{\mathrm{out}}$ and $\ge 5$ bottleneck windows; including cyclic $D$ and already-completed retention consumers) showed \textbf{0 disagreements} between Theorem~4 + Theorem~6 subset-DP and global brute-force ideal-DAG minimum-peak DP.
+  \item \textbf{Regression test (\texttt{CP-SYS-05}):} During adversarial review of v1.0, an independent audit identified an adapter defect in the Python compact-window builder (case~(ii) of Remark~1: already-completed consumers were redirected to $z_{\mathrm{out}}$ instead of omitted; the C++20 engine was unaffected). The surgical fix (\texttt{elif w not in Ai:}) is verified by a dedicated 5-job regression test and the 165-instance differential suite above.
+\end{enumerate}
+
+Table~\ref{tab:cpsys01} reports end-to-end wall-clock times (explicitly including forced-prefix ignition, Python SESE mining, $M$, and closure/CEGAR). On \texttt{Pipe-8x4} ($n=32$), end-to-end SESE closure is $36.5\times$ faster than C++20 unrestricted BFS (0.357\,ms vs.\ 13.026\,ms; isolated C++ closure is 0.054\,ms, $241.2\times$ faster, collapsing 12,288 states to 1). On \texttt{MoE-40L-4E} ($n=560$), Proposition~III.3 caching recorded 1,241 cache hits, cutting Dinic calls by \textbf{86.6\%} (2,732 $\to$ 367). On \texttt{GreedyOOM-40S} and \texttt{SlideAttn-20W}, Theorem~III.2 CEGAR closed $C_{B,L}=M=V$ in 143.99\,ms and 124.92\,ms end-to-end. Crucially, on \texttt{UNet-16S} ($n=256$), where pre-peel SESE and CEGAR both stall at 8/256 due to nested skips, applying Lemma~3 + Theorem~4 skip-peeling certifies all \textbf{256/256} jobs across 96 windows in \textbf{64.36\,ms} (verified on the original unpeeled model).
+
+\begin{table}[t]
+\centering
+\small
+\caption{End-to-end \texttt{CP-SYS-01} closure/CEGAR results plus \texttt{CP-SYS-05} post-peel \texttt{UNet-16S}. \texttt{LIMIT} denotes uBFS reaching its 100k-state cap and is not used as a completed speedup ratio.}
+\label{tab:cpsys01}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Benchmark & $n$ & Greedy & uBFS (ms) & SESE $C/M$ & E2E-SESE (ms) & CEGAR $C/M$ & E2E-CEGAR (ms) \\
+\midrule
+\texttt{Pipe-8x4} & 32 & OK & 13.03 & 32/32 & 0.36 & 32/32 & 0.51 \\
+\texttt{Pipe-16x4} & 64 & OK & LIMIT & 64/64 & 0.31 & 64/64 & 0.44 \\
+\texttt{Pipe-250x4} & 1,000 & OK & SKIP & 1000/1000 & 6.81 & 1000/1000 & 9.35 \\
+\texttt{MoE-40L-4E} & 560 & OK & SKIP & 560/560 & 6.30 & 560/560 & 7.78 \\
+\texttt{MoE-100L-4E} & 1,400 & OK & SKIP & 1400/1400 & 20.13 & 1400/1400 & 26.29 \\
+\texttt{GreedyOOM-40S} & 400 & OOM & SKIP & 5/400 & 7.23 & 400/400 & 143.99 \\
+\texttt{SlideAttn-20W} & 380 & OK & SKIP & 1/380 & 10.35 & 380/380 & 124.92 \\
+\texttt{UNet-16S} (pre-peel) & 256 & OK & SKIP & 8/256 & 5.84 & 8/256 & 6.64 \\
+\texttt{UNet-16S} (post-peel, 96 wins) & 256 & OK & SKIP & \textbf{256/256} & \textbf{64.36} & --- & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Head-to-Head vs.\ \texttt{AddHint}-Seeded Google OR-Tools CP-SAT~9.15 (\texttt{CP-SYS-05})}
+We exported 9 architectural compute graphs as binary \texttt{.onnx} files (Opset~17), verified each with \texttt{onnx.checker.check\_model()} (ONNX~1.23.2), and confirmed 100\% topological round-trip identity with our protobuf wire parser. We compared GIDEON's exact Theorem~4 two-sweep + Theorem~6 subset-DP optimizer (in Python) against Google OR-Tools CP-SAT~9.15 using its native \texttt{AddCumulative} interval formulation (Appendix~A; 4 search workers, 60\,s limit). To ensure a strong exact-solver baseline, CP-SAT was warm-started via \texttt{AddHint} with the feasible schedule produced by \texttt{Mem-List} (an XLA/TVM-style memory-pressure list scheduler that greedily minimizes net primary occupancy change while respecting $B_2 = 320$), and model-build time is reported separately from pure solve time.
+
+As shown in Table~\ref{tab:cpsat}, warm-started CP-SAT proved \texttt{OPTIMAL} on \textbf{all 9/9 models} (zero timeouts, with \texttt{best\_bound} matching the objective on every row), and GIDEON achieved \textbf{9/9 exact optimum agreement}, running \textbf{26.7$\times$--2,883.8$\times$ faster} than CP-SAT's pure solve time (e.g., 3.84\,ms vs.\ 11,063.6\,ms on \texttt{AsymConv-8M}; 21.40\,ms vs.\ 39,923.5\,ms on \texttt{AsymConv-20M}). This provides independent exact-solver corroboration on all 9 instances up to $n=201$.
+
+\begin{table}[t]
+\centering
+\small
+\caption{GIDEON (Theorem~4 two-sweep + Theorem~6 subset-DP, Python) vs.\ \texttt{AddHint}-seeded Google OR-Tools CP-SAT~9.15 (native \texttt{AddCumulative}, 4 threads, 60\,s limit; Appendix~A) on 9 schema-validated \texttt{.onnx} templates ($B_2 = 320$, scaled resource units). All 9/9 CP-SAT runs proved \texttt{OPTIMAL}; \texttt{Solve Ratio} divides CP-SAT pure solve time by GIDEON total time.}
+\label{tab:cpsat}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+\texttt{.onnx} Template & $n$ & Mem-List & CP-SAT & Status & Build (ms) & Solve (ms) & GIDEON & Windows & GIDEON (ms) & Solve Ratio \\
+\midrule
+\texttt{InceptionV3-2M} & 19 & 640 & 608 & OPTIMAL & 1.8 & 115.5 & 608 & 5 & 0.71 & 163.1$\times$ \\
+\texttt{InceptionV3-8M} & 73 & 640 & 608 & OPTIMAL & 11.0 & 8,615.4 & 608 & 17 & 4.96 & 1,738.0$\times$ \\
+\texttt{AsymConv-2M} & 21 & 736 & 480 & OPTIMAL & 2.1 & 66.2 & 480 & 5 & 1.32 & 50.0$\times$ \\
+\texttt{AsymConv-8M} & 81 & 736 & 480 & OPTIMAL & 4.5 & 11,063.6 & 480 & 17 & 3.84 & 2,883.8$\times$ \\
+\texttt{AsymConv-20M} & 201 & 736 & 480 & OPTIMAL & 16.4 & 39,923.5 & 480 & 41 & 21.40 & 1,865.5$\times$ \\
+\texttt{Llama3-2L} & 29 & 592 & 592 & OPTIMAL & 3.9 & 50.1 & 592 & 21 & 1.02 & 49.1$\times$ \\
+\texttt{Llama3-8L} & 113 & 592 & 592 & OPTIMAL & 6.5 & 1,716.0 & 592 & 81 & 9.54 & 179.9$\times$ \\
+\texttt{SD-UNet-4S} & 47 & 704 & 656 & OPTIMAL & 2.4 & 59.6 & 656 & 31 & 1.27 & 47.1$\times$ \\
+\texttt{SD-UNet-12S} & 135 & 768 & 768 & OPTIMAL & 6.1 & 300.3 & 768 & 87 & 11.25 & 26.7$\times$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Native C++20 Large-Scale and Irregular Multi-Skip Suite (Release~v1.3)}
+Table~\ref{tab:10k} presents native C++20 \texttt{-O3} comparisons (implemented in \texttt{gideon\_release\_v1\_3.cpp}, preserving v1.0's stronger \texttt{CP-List} net-occupancy tie-break) against Critical-Path List Scheduling (\texttt{CP-List}), Memory-Pressure List Scheduling (\texttt{Mem-List}), and 30-trial Multi-Start Memory Scheduling (\texttt{Multi30}). The suite covers four $\sim$10,000-node workloads (\texttt{Llama3-720L}, \texttt{SD-UNet-900S}, \texttt{InceptionV3-1120M}, and \texttt{AsymConv-1000M}), one 2,801-node cross-layer KV-cache workload (\texttt{Llama3-200L-KV2}), and one 2,196-node irregular non-tiled multi-skip DAG (\texttt{IrregSkip-260S}).
+
+Upgrading from v1.0's bitset + binary-search BFS engine to Theorem~4's linear two-sweep + $2|\mathcal{B}|$ singleton splits + Theorem~6's exact subset-DP reduced runtime by \textbf{40$\times$--404$\times$}: all six workloads solve in \textbf{0.83--4.56\,ms} (e.g., \texttt{AsymConv-1000M} dropped from 1,471.43\,ms to \textbf{3.64\,ms}, vs.\ 0.29\,ms for \texttt{Mem-List}). Every output schedule passed full replay verification on the original unpeeled model (\texttt{Ver = OK}), empirically confirming Lemma~3's soundness, and is optimal by Theorem~4 + Theorem~6 construction (\texttt{Opt = YES}).
+
+Because \texttt{InceptionV3}, \texttt{AsymConv}, and \texttt{Llama3} are tiled families whose optimum is constant with depth (while \texttt{SD-UNet}'s optimum grows from 656 at 4S to 15,216 at 900S due to nested skips), \texttt{IrregSkip-260S} ($n=2{,}196$, $k_{\max}=12$) tests a non-tiled irregular DAG with randomized branch counts (2--4), branch depths (1--4), heterogeneous weights, and cross-stage skips spanning 2--12 stages. GIDEON solves \texttt{IrregSkip-260S} to exact optimality in \textbf{2.61\,ms}, improving 7.0\% over \texttt{CP-List}/\texttt{Mem-List} (1,056 vs.\ 1,136) and certifying \texttt{Multi30}'s solution as globally optimal. With v1.0's stronger \texttt{CP-List} tie-break restored, \texttt{InceptionV3-1120M} joins the certified-tie group vs.\ the best heuristic (608 vs.\ 608, while still improving 5.0\% over \texttt{Mem-List}/\texttt{Multi30} at 640). Across all six benchmarks, the maximum peak reduction vs.\ the best heuristic is \textbf{$-34.8\%$} (\texttt{AsymConv-1000M}, reflecting the same 480 vs.\ 736 branch-ordering gap visible at $n=21$) and the median reduction is \textbf{0.0\%}---where GIDEON's value is providing an exact optimality certificate that no heuristic can produce, at a planning cost of only 0.8--4.6\,ms.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Native C++20 \texttt{-O3} Release~v1.3 suite ($B_2 = 320$, scaled resource units; \texttt{src/gideon\_release\_v1\_3.cpp}) using linear two-sweep + $2|\mathcal{B}|$ splits + exact subset-DP. \texttt{Windows} is the number of factored windows; $k_{\max}$ is max window size; \texttt{Mem (ms)} is \texttt{Mem-List} runtime. Every schedule passed replay verification on the original unpeeled model (\texttt{Ver = OK}).}
+\label{tab:10k}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrrrrr@{}}
+\toprule
+Benchmark & $n$ & Windows & $k_{\max}$ & CP-List & Mem-List & Multi30 & Mem (ms) & GIDEON & Opt? & Ver? & Time (ms) & vs.\ Best Heur. \\
+\midrule
+\texttt{Llama3-720L} & 10,081 & 7,201 & 3 & 592 & 592 & 592 & 0.32 & \textbf{592} & YES & OK & 4.56 & 0.0\% (cert) \\
+\texttt{Llama3-200L-KV2} & 2,801 & 2,001 & 3 & 688 & 688 & 688 & 0.06 & \textbf{688} & YES & OK & 0.83 & 0.0\% (cert) \\
+\texttt{SD-UNet-900S} & 9,903 & 6,303 & 3 & 15,216 & 15,216 & 15,216 & 0.32 & \textbf{15,216} & YES & OK & 2.78 & 0.0\% (cert) \\
+\texttt{InceptionV3-1120M} & 10,081 & 2,241 & 8 & 608 & 640 & 640 & 0.25 & \textbf{608} & YES & OK & 3.78 & 0.0\% (cert) \\
+\texttt{AsymConv-1000M} & 10,001 & 2,001 & 9 & 736 & 736 & 736 & 0.29 & \textbf{480} & YES & OK & 3.64 & \textbf{$-34.8\%$} \\
+\texttt{IrregSkip-260S} & 2,196 & 521 & 12 & 1,136 & 1,136 & 1,056 & 0.09 & \textbf{1,056} & YES & OK & 2.61 & 0.0\% (cert) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Related Work, Limitations, and Open Problems}
+
+\paragraph{Relationship to Jin et al.~\cite{Jin2023} and Kayaaslan et al.~\cite{Kayaaslan2018}.}
+The closest prior work is Jin, Purohit, Svitkina, Vee, and Wang~\cite{Jin2023}, who study peak-memory scheduling in the \emph{computation-graph model} (using a node-sum model as an intermediate proof vehicle). In their computation-graph model, each job has a nonnegative output size and a scratch term (which in~\cite{Jin2023} may be negative within a bound), outputs remain live until their last consumer completes, and peak memory is the maximum ``during'' value across all steps. Our $d = 1$, $D = P$ setting is therefore the \emph{nonnegative-scratch} ($a_v \ge r_v$) case of their computation-graph model. Moreover, Jin et al.\ prove universal existence of dominant schedules, closure of topological cuts under union and intersection, and subgraph replacement along isolated subgraphs and minimum topological cuts (their Lemma~5.4 and Algorithm~2). Our specific delta over~\cite{Jin2023} is: (i) $d \ge 2$ simultaneous resource coordinates with fixed secondary caps; (ii) a retention digraph $D$ decoupled from $P$ and permitted to contain cycles; (iii) the window-relative $[S, A]$ formulation with exact constant-shift skip-peeling $K$; (iv) the explicit submodular min-cut certificate and violating-ideal CEGAR loop (Theorem~III.2 / Algorithm~\ref{alg:cegar}); and (v) the linear two-sweep $\mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b)$ criterion (which is forced by reachability rather than cut optimality, handles non-series-parallel shortcut skips, and generalizes singleton ordinal-sum decomposition~\cite{Habib1987}) together with Theorem~6's $O(2^k\operatorname{poly}(N))$ bit-complexity FPT bound.
+
+Importantly, Jin et al.~\cite{Jin2023} prove that peak-memory minimization is \emph{strongly NP-hard already for weighted one-shot black pebbling} (zero scratch, which sits strictly inside our \S2 model) on \emph{pumpkins} (the simplest series-parallel graphs) and, as a corollary, on \emph{out-trees} (which are not series-parallel). By contrast, Kayaaslan et al.~\cite{Kayaaslan2018} work in the \emph{edge-weighted} model, where series-parallel graphs admit polynomial-time algorithms that~\cite{Jin2023} explicitly show do not transfer to the computation-graph model. Checking our Theorem~4 criterion against pumpkins and out-trees provides a sharp consistency check: in a pumpkin (source, sink, internally disjoint paths) or an out-tree, an internal vertex $b$ on one branch misses all sibling branches in $\mathrm{Anc}_P(b) \cup \mathrm{Desc}_P(b)$, so Theorem~4 yields no internal bottlenecks and $k = \Omega(n)$. Thus the true structural obstruction for Theorem~4 + Theorem~6 is \textbf{branching width (unfactored window size $k$)}, not graph density.
+
+\paragraph{Relationship to Fomin, Koryabkin, and Sheludko~\cite{Fomin2026} and Ahn et al.~\cite{Ahn2020}.}
+Two additional closely related works address exact and certified peak-memory scheduling in neural network inference. Ahn et al.~\cite{Ahn2020} (SERENITY) use dynamic programming to find peak-memory-optimal execution orders for irregularly wired neural networks and apply graph rewriting to reduce peak memory further. More recently, I.~Fomin, I.~Koryabkin, and B.~Sheludko~\cite{Fomin2026} (October~2026) profile compiled inference programs, model activation memory from statement read/write effects, prove exact realization of the modeled peak under history-independent allocation, and introduce forward and reverse ``trap'' lower bounds (each computable via $O(n^2)$ minimum cuts) that certify optimality on 94\% of their held-out wrapper graphs and all 16 microcontroller-class models studied, while also analyzing selective recomputation (proving strong NP-hardness at treewidth~2 and exact solvability on bounded treewidth). Notably,~\cite{Fomin2026} independently observe a parallel empirical pattern on real compiled inference graphs: most inference graphs are already scheduled near-optimally, with reordering savings concentrated on branching architectures (e.g., 10.0\% on DeepLabV3).
+
+Our contribution is therefore not the introduction of dynamic programming, ordinal-sum poset decomposition~\cite{Habib1987,Mohring1989}, dominant scheduling~\cite{Jin2023}, or certified peak-memory optimization~\cite{Fomin2026} in isolation. Rather, on single-coordinate activation-memory instances, Fomin et al.'s $O(n^2)$ min-cut trap bounds certify optimality in polynomial time whenever tight (94\% of their held-out wrapper graphs), whereas Theorem~6 certifies exact optimality on every instance at $O(2^k\operatorname{poly}(N))$ FPT cost---while Paper~IV combines exact window-relative constant-shift retention reduction (Lemma~3), linear-time two-sweep forced precedence-boundary factorization (Theorem~4), and bounded-window subset-DP certification (Theorem~6) within a multi-resource model supporting $d \ge 2$ simultaneous coordinates, fixed secondary capacity constraints, and a retention digraph $D$ decoupled from precedence $P$ and permitted to contain cycles. The resulting guarantees concern this explicitly defined model; our empirical evaluation uses scaled-resource architectural templates and does not establish physical GPU memory reductions or superiority over deployed memory-management systems.
+
+\paragraph{Limitations and open problems.}
+When $k$ is large (e.g., wide out-trees, pumpkins, or non-modular DAGs with high branching width), Theorem~6's $O(2^k \operatorname{poly}(N))$ bound becomes exponential and we fall back to heuristic CEGAR (which does not inherit fixed-library polynomiality). Additionally, our empirical benchmarks use scaled-unit architectural \texttt{.onnx} templates rather than third-party pretrained exports with operator fusion and allocator fragmentation on physical GPUs.
+
+Jin et al.~\cite{Jin2023} already establish a $2^{O(\Delta \log \Delta)}\operatorname{poly}(n)$ FPT algorithm parameterized by maximum out-degree $\Delta$ on series-parallel computation graphs (and $O(2^\Delta \operatorname{poly}(n))$ on pumpkins), as well as an $O(\log^{3/2} n)$ approximation via directed balanced separators for $d = 1$. Two genuinely open directions therefore remain: (i) extending FPT algorithms to $d \ge 2$ simultaneous resource coordinates, decoupled cyclic $D$, and general (non-series-parallel) DAGs parameterized by $d$, directed pathwidth $p(D)$, and outside-window retention boundary when $k$ is unbounded; and (ii) designing approximation-guaranteed or polynomial-time motif-discovery strategies for Theorem~III.2 CEGAR.
+
+\paragraph{Research disclosure and reproducibility.}
+Daniel L.\ Hartzog directed the AI-assisted mathematical development, C++20/Python implementation, adversarial audits, benchmark design, and manuscript drafting. All source code, 9 \texttt{.onnx} templates, raw JSON receipts, reproduction instructions, and SHA-256 manifests (\texttt{CP-SYS-01}--\texttt{CP-SYS-05} and Release~v1.3, with v1.0, v1.1, and v1.2 preserved unchanged) are archived in Google Drive (\texttt{Theorem Development / Paper 4}). No independent human peer review has been documented. This manuscript is a preprint, not a peer-reviewed publication.
+
+\appendix
+\section{CP-SAT~9.15 Formulation (\texttt{CP-SYS-05})}
+For a model $(V, P, D, r, a)$ with $d = 2$ and secondary cap $B_2 = 320$:
+\begin{itemize}
+  \item \textbf{Variables:} Start time $t_v \in \{0, \dots, n-1\}$ for each $v \in V$, with $\mathrm{AllDifferent}(t_0, \dots, t_{n-1})$ enforcing sequential one-shot execution; objective variable $P_1 \in \{0, \dots, \sum_v a_{v,1}\}$.
+  \item \textbf{Precedence and warm start:} $t_u < t_v$ for all $(u, v) \in E_P$; \texttt{AddHint}$(t_v, \mathrm{rank}_{\mathrm{Mem}}(v))$ from the feasible \texttt{Mem-List} schedule.
+  \item \textbf{Execution intervals:} For each $v \in V$, fixed-size interval $\mathrm{exec}_v = [t_v, t_v + 1)$ with coordinate-1 demand $a_{v,1}$ and coordinate-2 demand $a_{v,2}$.
+  \item \textbf{Retention intervals:} For each $u \in V$ with $N_D^+(u) \neq \emptyset$ and $r_u \neq 0$, define $e_u = \max(\{t_u\} \cup \{t_w : w \in N_D^+(u)\})$ via \texttt{AddMaxEquality}, and optional-zero-length interval $\mathrm{ret}_u = [t_u + 1, e_u + 1)$ of duration $e_u - t_u \ge 0$ with coordinate-1 demand $r_{u,1}$ and coordinate-2 demand $r_{u,2}$.
+  \item \textbf{Cumulative constraints and objective:} \texttt{AddCumulative} over all coordinate-2 intervals with capacity $B_2$; \texttt{AddCumulative} over all coordinate-1 intervals with capacity $P_1$; minimize $P_1$ (4 workers, 60\,s limit).
+\end{itemize}
+
+\begin{thebibliography}{12}
+\bibitem{HartzogPaperIII}
+D.~L. Hartzog. \emph{Flow-Certified Workflow Promotion, Canonical Library Closure, and Executable Dominance Envelopes}. Preprint (Paper~III), GIDEON Research Initiative, Zenodo, 2026. \url{https://zenodo.org/records/25037817} (version DOI: \texttt{10.5281/zenodo.25037817}; concept DOI: \texttt{10.5281/zenodo.25037816}).
+
+\bibitem{Schrijver2003}
+A.~Schrijver. \emph{Combinatorial Optimization: Polyhedra and Efficiency}. Springer, 2003, Ch.~44.
+
+\bibitem{Picard1976}
+J.-C. Picard. Maximal closure of a graph and applications to combinatorial problems. \emph{Management Science} 22(11):1268--1272, 1976.
+
+\bibitem{FujishigeTomizawa1983}
+S.~Fujishige and N.~Tomizawa. A note on submodular functions on distributive lattices. \emph{Journal of the Operations Research Society of Japan} 26(4):309--318, 1983.
+
+\bibitem{Jin2023}
+C.~Jin, M.~Purohit, Z.~Svitkina, E.~Vee, and J.~R. Wang. New tools for peak memory scheduling. \texttt{arXiv:2312.13526v1}, 21 December 2023.
+
+\bibitem{Kayaaslan2018}
+E.~Kayaaslan, T.~Lambert, L.~Marchal, and B.~U\c{c}ar. Scheduling series-parallel task graphs to minimize peak memory. \emph{Theoretical Computer Science} 707:1--23, 2018.
+
+\bibitem{CHK2001}
+K.~D. Cooper, T.~J. Harvey, and K.~Kennedy. A simple, fast dominance algorithm. Rice University Computer Science Technical Report TR-06-33870, 2001.
+
+\bibitem{Habib1987}
+M.~Habib and R.~H. M\"ohring. On some complexity properties of N-free posets and posets with bounded decomposition diameter. \emph{Discrete Mathematics} 63(2--3):157--182, 1987.
+
+\bibitem{Mohring1989}
+R.~H. M\"ohring. Computationally tractable classes of ordered sets. In I.~Rival (ed.), \emph{Algorithms and Order}, NATO ASI Series C, vol.~255, pp.~105--193, Kluwer, 1989.
+
+\bibitem{Ahn2020}
+B.~H. Ahn, J.~Lee, J.~Lin, H.-P. Cheng, J.~Hou, and H.~Esmaeilzadeh. Ordering chaos: Memory-aware scheduling of irregularly wired neural networks for edge devices. \emph{Proceedings of Machine Learning and Systems (MLSys)}, 2020; \texttt{arXiv:2003.02369}.
+
+\bibitem{Fomin2026}
+I.~Fomin, I.~Koryabkin, and B.~Sheludko. Peak-memory schedules you can trust: Exact realization, certified optimality, and the limits of recomputation for inference. \texttt{arXiv:2610.23328}, 19 October 2026.
+\end{thebibliography}
+
+\end{document}
