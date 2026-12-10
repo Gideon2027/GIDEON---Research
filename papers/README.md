@@ -7,4 +7,4 @@ The publication records below are indexed from the GIDEON Research Initiative re
 - [Paper III: Flow-Certified Workflow Promotion, Canonical Library Closure, and Executable Dominance Envelopes](https://zenodo.org/records/25037817)
 - [Paper IV: Linear-Time Precedence-Bottleneck Factorization, Window Skip-Peeling, Bounded-Window Dynamic Programming, and Counterexample-Guided Certified Multi-Resource Scheduling](https://zenodo.org/records/25040987)
 
-This index does not yet contain local manuscript copies. Release-matched materials will be added only after checking version, provenance, and redistribution terms.
+See [manifest.json](manifest.json) for archived manuscript versions and verification status. [Paper IV v1.6 LaTeX source](IV/GIDEON_Paper_IV_v1_6.tex) is available; the four published PDFs are not yet mirrored or byte-matched to Zenodo.
