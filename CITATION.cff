@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "Please cite the relevant Zenodo preprint for mathematical results; cite this repository when referring to repository materials."
+type: software
+title: "GIDEON Research"
+authors:
+  - family-names: Hartzog
+    given-names: Daniel L.
+repository-code: "https://github.com/Gideon2027/GIDEON---Research"
+keywords:
+  - precedence constraints
+  - resource scheduling
+  - directed pathwidth
+  - mathematical verification
+  - reproducibility
